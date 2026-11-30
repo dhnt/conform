@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -369,9 +370,25 @@ func combineOutput(stdout, stderr string) string {
 }
 
 func buildProcessEnv(base, extra []string, pathPrefix string) []string {
+	return buildProcessEnvFor(runtime.GOOS, base, extra, pathPrefix)
+}
+
+// buildProcessEnvFor merges base and extra and prepends pathPrefix to PATH.
+// Windows environment names are case-insensitive and the search path is
+// normally spelled "Path", so for goos "windows" names are matched without
+// regard to case and the first spelling seen is kept. Other systems keep
+// exact, case-sensitive names.
+func buildProcessEnvFor(goos string, base, extra []string, pathPrefix string) []string {
 	type entry struct {
 		key string
 		val string
+	}
+	windows := goos == "windows"
+	sep := string(os.PathListSeparator)
+	norm := func(k string) string { return k }
+	if windows {
+		sep = ";"
+		norm = strings.ToUpper
 	}
 	order := make([]string, 0, len(base)+len(extra)+1)
 	vals := make(map[string]entry, len(base)+len(extra)+1)
@@ -380,10 +397,13 @@ func buildProcessEnv(base, extra []string, pathPrefix string) []string {
 		if !ok || k == "" {
 			return
 		}
-		if _, exists := vals[k]; !exists {
-			order = append(order, k)
+		id := norm(k)
+		if prev, exists := vals[id]; exists {
+			k = prev.key
+		} else {
+			order = append(order, id)
 		}
-		vals[k] = entry{key: k, val: v}
+		vals[id] = entry{key: k, val: v}
 	}
 
 	for _, kv := range base {
@@ -398,13 +418,13 @@ func buildProcessEnv(base, extra []string, pathPrefix string) []string {
 		if !exists || cur.val == "" {
 			set("PATH=" + pathPrefix)
 		} else {
-			set("PATH=" + pathPrefix + string(os.PathListSeparator) + cur.val)
+			set("PATH=" + pathPrefix + sep + cur.val)
 		}
 	}
 
 	out := make([]string, 0, len(order))
-	for _, k := range order {
-		e := vals[k]
+	for _, id := range order {
+		e := vals[id]
 		out = append(out, e.key+"="+e.val)
 	}
 	return out
