@@ -237,22 +237,31 @@ func TestResolveTextBoundaries(t *testing.T) {
 	ui := "### U-1\nA page.\n```ui\nGET http://x/\n{\"a\":1}\n```\n"
 	req := ResolveRequest{New: "A-2", Old: "U-1", By: "owner", Ruling: "r", Date: "2026-11-30"}
 
-	// A ui assertion has no exit: line; its text ends at the closing fence.
-	out, _, err := Resolve([]byte(ui+"trailing prose\n\n"+stub("A-2")), req)
-	if err != nil {
-		t.Fatal(err)
+	// A native ui assertion has no exit: line. The retired format records a
+	// console assertion through exit:, so it is refused and nothing is written.
+	for _, doc := range []string{
+		ui + "trailing prose\n\n" + stub("A-2"),
+		stub("A-2") + "\n" + ui,
+		stub("A-2") + "\n" + ui + "\n" + RetiredHeading + "\n\n" + string(nanopipeRecords(t)),
+	} {
+		out, changed, err := Resolve([]byte(doc), req)
+		if !errors.Is(err, ErrResolveRefused) || !strings.Contains(err.Error(), "native ui assertion") {
+			t.Errorf("ui retirement: want refusal, got %v", err)
+		}
+		if out != nil || changed {
+			t.Errorf("ui retirement returned a document")
+		}
 	}
-	if want := "trailing prose\n\n" + stub("A-2") + "\n" + RetiredHeading + "\n\n"; !strings.HasPrefix(string(out), want) {
-		t.Errorf("active part:\n%s", out)
-	}
-	if !bytes.HasSuffix(out, QuoteRetired([]byte(ui))) || !bytes.Contains(out, []byte(RetiredHash([]byte(ui)))) {
-		t.Errorf("ui text not retired verbatim:\n%s", out)
+	// A ui assertion elsewhere in the contract does not stop a console one.
+	if _, changed, err := Resolve([]byte(ui+"\n"+stub("A-1")+"\n"+stub("A-2")),
+		ResolveRequest{New: "U-1", Old: "A-1", By: "owner", Ruling: "r", Date: "2026-11-30"}); err != nil || !changed {
+		t.Errorf("console retirement beside a ui assertion: changed=%v err=%v", changed, err)
 	}
 
 	// The last line of the file gains the newline the original text ends in.
 	req.Old, req.New = "A-1", "A-2"
 	last := strings.TrimSuffix(stub("A-1"), "\n")
-	out, _, err = Resolve([]byte(stub("A-2")+"\n"+last), req)
+	out, _, err := Resolve([]byte(stub("A-2")+"\n"+last), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +277,49 @@ func TestResolveTextBoundaries(t *testing.T) {
 	}
 	if got := string(QuoteRetired([]byte("a\n\nb\n"))); got != "> a\n>\n> b\n" {
 		t.Errorf("quote: %q", got)
+	}
+}
+
+// Resolve only appends: the bytes the document ends in, blank lines and CRLF
+// included, stay exactly as they were.
+func TestResolvePreservesDocumentTail(t *testing.T) {
+	req := ResolveRequest{New: "A-2", Old: "A-1", By: "owner", Ruling: "r", Date: "2026-11-30"}
+	block := string(resolveBlock(req, []byte(stub("A-1"))))
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	intro := "# Contract\n\n"
+	records := RetiredHeading + "\n\n" + string(nanopipeRecords(t))
+	cases := []struct {
+		name string
+		rest string // the document after the retired assertion: kept byte for byte
+		add  string // what Resolve puts between it and the new record
+	}{
+		{"one newline", stub("A-2"), "\n" + RetiredHeading + "\n\n"},
+		{"one blank line", stub("A-2") + "\n", RetiredHeading + "\n\n"},
+		{"three blank lines", stub("A-2") + "\n\n\n", RetiredHeading + "\n\n"},
+		{"CRLF", crlf(stub("A-2")), "\n" + RetiredHeading + "\n\n"},
+		{"CRLF blank lines", crlf(stub("A-2")) + "\r\n\r\n", RetiredHeading + "\n\n"},
+		{"mixed blank lines", stub("A-2") + "\r\n\n \t\n\r\n", RetiredHeading + "\n\n"},
+		{"no final newline", strings.TrimSuffix(stub("A-2"), "\n"), "\n\n" + RetiredHeading + "\n\n"},
+		{"blank last line, no newline", stub("A-2") + "  ", "\n" + RetiredHeading + "\n\n"},
+		{"section, one newline", stub("A-2") + "\n" + records, "\n"},
+		{"section, blank lines", stub("A-2") + "\n" + records + "\n\n\n", ""},
+		{"section, CRLF blank lines", stub("A-2") + "\n" + records + "\r\n\r\n", ""},
+		{"section, no final newline", stub("A-2") + "\n" + strings.TrimSuffix(records, "\n"), "\n\n"},
+		{"empty section", stub("A-2") + "\n" + RetiredHeading + "\n\n\n\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, changed, err := Resolve([]byte(intro+stub("A-1")+"\n"+c.rest), req)
+			if err != nil || !changed {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			if want := intro + c.rest + c.add + block; string(out) != want {
+				t.Fatalf("got  %q\nwant %q", out, want)
+			}
+			again, changed, err := Resolve(out, req)
+			if err != nil || changed || !bytes.Equal(again, out) {
+				t.Errorf("repeat: changed=%v err=%v", changed, err)
+			}
+		})
 	}
 }

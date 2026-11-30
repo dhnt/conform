@@ -48,7 +48,12 @@ func resolveRefuse(format string, args ...any) error {
 // write for req is already present, it returns src and changed=false. Every
 // other request on a retired ID, and every invalid request, is refused with an
 // error wrapping ErrResolveRefused. Resolve changes no other byte of src: not
-// another assertion, not another record.
+// another assertion, not another record, not the white space the document ends
+// in. It only adds, after the last byte, what the new record needs.
+//
+// Only a console assertion (heading through its "exit:" line) can be retired:
+// that is the shape the retired format records. A native ui assertion has no
+// "exit:" line and is refused.
 func Resolve(src []byte, req ResolveRequest) (out []byte, changed bool, err error) {
 	if err := req.validate(); err != nil {
 		return nil, false, err
@@ -100,9 +105,12 @@ func Resolve(src []byte, req ResolveRequest) (out []byte, changed bool, err erro
 	if retiredAt >= 0 {
 		end = retiredAt
 	}
-	first, last, ok := resolveLocate(lines[:end], req.Old)
+	first, last, kind, ok := resolveLocate(lines[:end], req.Old)
 	if !ok {
 		return nil, false, resolveRefuse("cannot locate the text of %s", req.Old)
+	}
+	if kind != "cli" {
+		return nil, false, resolveRefuse("%s is a native ui assertion: only a console assertion, heading through exit:, can be retired", req.Old)
 	}
 	original := bytes.Join(lines[first:last+1], nil)
 	if !bytes.HasSuffix(original, []byte("\n")) {
@@ -123,10 +131,18 @@ func Resolve(src []byte, req ResolveRequest) (out []byte, changed bool, err erro
 		buf.Write(l)
 	}
 
-	body := bytes.TrimRight(buf.Bytes(), "\r\n")
-	buf.Reset()
-	buf.Write(body)
-	buf.WriteString("\n\n")
+	// Every byte the document ends in stays. Add only what is missing: the
+	// end of an unterminated last line, and one blank line when the document
+	// does not already end in one.
+	if kept := resolveSplitLines(buf.Bytes()); len(kept) > 0 {
+		tail := kept[len(kept)-1]
+		if !bytes.HasSuffix(tail, []byte("\n")) {
+			buf.WriteByte('\n')
+		}
+		if !resolveBlank(tail) {
+			buf.WriteByte('\n')
+		}
+	}
 	if retiredAt < 0 {
 		buf.WriteString(RetiredHeading + "\n\n")
 	}
@@ -343,8 +359,9 @@ func resolveQuotedPart(block []byte) []byte {
 
 // resolveLocate returns the first and last line of the active assertion id:
 // its heading through its "exit:" line (a ui assertion has none and ends at
-// its closing fence). It walks the document the way Parse does.
-func resolveLocate(lines [][]byte, id string) (first, last int, ok bool) {
+// its closing fence), and its kind, "cli" or "ui". It walks the document the
+// way Parse does.
+func resolveLocate(lines [][]byte, id string) (first, last int, kind string, ok bool) {
 	trim := func(i int) string { return strings.TrimSpace(string(lines[i])) }
 	i := 0
 	for i < len(lines) {
@@ -355,7 +372,7 @@ func resolveLocate(lines [][]byte, id string) (first, last int, ok bool) {
 		}
 		start := i
 		i++
-		kind := ""
+		kind = ""
 		for i < len(lines) {
 			s := trim(i)
 			if strings.HasPrefix(s, "```console") {
@@ -372,14 +389,14 @@ func resolveLocate(lines [][]byte, id string) (first, last int, ok bool) {
 			i++
 		}
 		if kind == "" {
-			return 0, 0, false
+			return 0, 0, "", false
 		}
 		i++
 		for i < len(lines) && !strings.HasPrefix(trim(i), "```") {
 			i++
 		}
 		if i >= len(lines) {
-			return 0, 0, false
+			return 0, 0, "", false
 		}
 		stop := i // the closing fence
 		i++
@@ -399,12 +416,12 @@ func resolveLocate(lines [][]byte, id string) (first, last int, ok bool) {
 				i++
 			}
 			if !found {
-				return 0, 0, false
+				return 0, 0, "", false
 			}
 		}
 		if m[1] == id {
-			return start, stop, true
+			return start, stop, kind, true
 		}
 	}
-	return 0, 0, false
+	return 0, 0, "", false
 }
