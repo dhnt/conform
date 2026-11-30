@@ -51,6 +51,10 @@ processes left by a CLI step; leave it off when later assertions need a server.
 and UI mutants and reports the killed fraction. Add `--json` for a
 `cert.MutationReport`.
 
+Retired assertions in the `## Retired assertions` section are skipped.
+When an active assertion fails and a passing assertion proposes superseding
+it, `conform run` reports `CONFLICT <new> vs <old>` and exits 1.
+
 ## Spec check
 
 `conform spec check DIR [--json]` statically checks a spec folder (`CONTRACT.md`,
@@ -59,6 +63,11 @@ for a clean check or warnings alone, 1 for any error finding, and 2 for usage or
 unreadable input. Text output prefixes warnings with `warning:`. JSON findings
 include a `severity` of `error` or `warning`.
 
+Add `--run` to execute the active assertions as well. This accepts the execution
+flags of `conform run` and adds an `assertion-run` error for any result other than
+PASS, including a replacement named by a resolution record.
+
+- `assertion-resolution`: a supersession declaration is unresolved or a retirement record has invalid fields, references, or original text.
 - `feature-no-acceptance`: a feature in `features.yaml` whose status is not `tbd` has no acceptance item.
 - `example-unreferenced`: a file under `examples/` never appears in an assertion command of `CONTRACT.md`.
 - `flag-undefined`: a `--flag` used across three or more distinct verbs in assertion commands is never mentioned in the `CONTRACT.md` rules text.

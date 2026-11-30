@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 
 	"github.com/dhnt/conform/spec"
 )
@@ -14,14 +12,17 @@ import (
 const specUsage = `usage: conform spec <command> [args]
 
 commands:
-  check     check static soundness of a spec folder
+  check     check soundness of a spec folder
 `
 
-const specCheckUsage = `usage: conform spec check DIR [--json]
+const specCheckUsage = `usage: conform spec check DIR [--json] [--run [execution flags]]
 
 flags:
-  --json    emit findings as a JSON array
-`
+  --json         emit findings as a JSON array
+  --run          execute the active assertions in addition to static checks
+
+execution flags (require --run):
+` + executionFlags
 
 func runSpec(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -41,7 +42,7 @@ func runSpec(args []string, stdout, stderr io.Writer) int {
 }
 
 func runSpecCheck(args []string, stdout, stderr io.Writer) int {
-	dir, jsonOut, err := parseSpecCheckArgs(args)
+	opts, err := parseExecutionArgs(args, true)
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, specCheckUsage)
 		return 0
@@ -51,7 +52,12 @@ func runSpecCheck(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	findings, err := spec.Check(dir)
+	var findings []spec.Finding
+	if opts.checkRun {
+		findings, err = spec.CheckRun(opts.contractPath, opts.env())
+	} else {
+		findings, err = spec.Check(opts.contractPath)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "conform spec check: %v\n", err)
 		return 2
@@ -60,7 +66,7 @@ func runSpecCheck(args []string, stdout, stderr io.Writer) int {
 		findings = []spec.Finding{}
 	}
 
-	if jsonOut {
+	if opts.jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
@@ -83,52 +89,4 @@ func runSpecCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
-}
-
-func parseSpecCheckArgs(args []string) (dir string, jsonOut bool, err error) {
-	var pos []string
-	flagsDone := false
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if flagsDone || arg == "-" || !strings.HasPrefix(arg, "-") {
-			pos = append(pos, arg)
-			continue
-		}
-		if arg == "--" {
-			flagsDone = true
-			continue
-		}
-
-		trimmed := strings.TrimPrefix(arg, "--")
-		if trimmed == arg {
-			trimmed = strings.TrimPrefix(arg, "-")
-		}
-		name, val, hasVal := strings.Cut(trimmed, "=")
-
-		switch name {
-		case "h", "help":
-			return "", false, errHelp
-		case "json":
-			if !hasVal {
-				jsonOut = true
-			} else {
-				b, parseErr := strconv.ParseBool(val)
-				if parseErr != nil {
-					return "", false, fmt.Errorf("invalid value %q for --json: %w", val, parseErr)
-				}
-				jsonOut = b
-			}
-		default:
-			return "", false, fmt.Errorf("unknown flag %q", arg)
-		}
-	}
-
-	if len(pos) == 0 {
-		return "", false, errors.New("missing spec directory")
-	}
-	if len(pos) > 1 {
-		return "", false, fmt.Errorf("unexpected extra argument %q", pos[1])
-	}
-	return pos[0], jsonOut, nil
 }

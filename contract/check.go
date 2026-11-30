@@ -11,6 +11,7 @@ type Status string
 const (
 	PASS         Status = "PASS"
 	FAIL         Status = "FAIL"
+	CONFLICT     Status = "CONFLICT"
 	INCONCLUSIVE Status = "INCONCLUSIVE"
 )
 

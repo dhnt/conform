@@ -4,6 +4,7 @@ package spec
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +46,15 @@ var (
 // Check statically validates the spec folder at dir (CONTRACT.md, features.yaml,
 // dag.md, and examples/) and returns findings sorted by Rule then Subject.
 func Check(dir string) ([]Finding, error) {
+	return check(dir, nil)
+}
+
+// CheckRun validates the spec folder and executes its active assertions using env.
+func CheckRun(dir string, env contract.Env) ([]Finding, error) {
+	return check(dir, &env)
+}
+
+func check(dir string, env *contract.Env) ([]Finding, error) {
 	if dir == "" {
 		return nil, errors.New("empty spec directory")
 	}
@@ -53,10 +63,12 @@ func Check(dir string) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	assertions, err := contract.Parse(bytes.NewReader(contractBytes))
+	doc, err := contract.ParseDocument(bytes.NewReader(contractBytes))
 	if err != nil {
 		return nil, fmt.Errorf("parse CONTRACT.md: %w", err)
 	}
+
+	assertions := doc.Assertions
 
 	featuresBytes, err := os.ReadFile(filepath.Join(dir, "features.yaml"))
 	if err != nil {
@@ -69,7 +81,10 @@ func Check(dir string) ([]Finding, error) {
 		return nil, err
 	}
 
-	rulesText, findings := checkRulesText(string(contractBytes))
+	rulesText, findings := checkRulesText(doc.ActiveText())
+	for _, issue := range doc.Issues {
+		findings = append(findings, Finding{Rule: "assertion-resolution", Subject: issue.Subject, Message: issue.Message, Severity: "error"})
+	}
 
 	// Rule 1: feature-no-acceptance
 	for _, f := range features {
@@ -213,6 +228,22 @@ func Check(dir string) ([]Finding, error) {
 		return nil, err
 	default:
 		findings = append(findings, checkLifecycle(string(dag))...)
+	}
+
+	if env != nil {
+		for _, result := range doc.Run(context.Background(), *env) {
+			if result.Status == contract.PASS {
+				continue
+			}
+			message := string(result.Status) + ": " + result.Detail
+			if result.Status == contract.CONFLICT {
+				message = fmt.Sprintf("CONFLICT %s vs %s: %s", strings.Join(result.SupersededBy, ", "), result.Name, result.Detail)
+			}
+			if doc.IsReplacement(result.Name) {
+				message = "replacement assertion must pass; got " + message
+			}
+			findings = append(findings, Finding{Rule: "assertion-run", Subject: result.Name, Message: message, Severity: "error"})
+		}
 	}
 
 	sort.Slice(findings, func(i, j int) bool {

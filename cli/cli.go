@@ -25,21 +25,23 @@ commands:
   run       execute a CONTRACT.md suite
   cert      certify a candidate against a reference and write sealed evidence
   mutate    measure contract mutation strength
-  spec      check static soundness of a spec folder
+  spec      check soundness of a spec folder
   version   print the suite version
 `
 
 const runUsage = `usage: conform run CONTRACT.md [--dir D] [--path P] [--shell S] [--timeout 30s] [--fresh-home] [--reset-cmd CMD] [--kill-strays] [--json]
 
 flags:
-  --dir D        working directory for commands
+  --json         emit results as a JSON array
+` + executionFlags
+
+const executionFlags = `  --dir D        working directory for commands
   --path P       directory or path list prepended to PATH
   --shell S      shell used to run commands (default "sh -c")
   --timeout D    per-step command timeout (default 30s)
   --fresh-home   use an empty HOME and TMPDIR per run
   --reset-cmd C  run C before each run
   --kill-strays  kill the step process group after each step
-  --json         emit results as a JSON array
 `
 
 var errHelp = errors.New("help requested")
@@ -54,6 +56,7 @@ type runOpts struct {
 	freshHome    bool
 	resetCmd     string
 	killStrays   bool
+	checkRun     bool
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -99,26 +102,13 @@ func runContract(args []string, stdout, stderr io.Writer) int {
 	}
 	defer f.Close()
 
-	assertions, err := contract.Parse(f)
+	doc, err := contract.ParseDocument(f)
 	if err != nil {
 		fmt.Fprintf(stderr, "conform run: parse %s: %v\n", opts.contractPath, err)
 		return 2
 	}
 
-	env := contract.Env{
-		Dir:        opts.dir,
-		PathPrefix: resolvePathList(opts.pathPrefix),
-		Shell:      parseShell(opts.shell),
-		Timeout:    opts.timeout,
-		FreshHome:  opts.freshHome,
-		ResetCmd:   opts.resetCmd,
-		KillStrays: opts.killStrays,
-	}
-
-	results := contract.Run(context.Background(), assertions, env)
-	if results == nil {
-		results = []contract.Result{}
-	}
+	results := doc.Run(context.Background(), opts.env())
 
 	if opts.jsonOut {
 		enc := json.NewEncoder(stdout)
@@ -131,7 +121,15 @@ func runContract(args []string, stdout, stderr io.Writer) int {
 	} else {
 		for _, r := range results {
 			detail := singleLine(r.Detail)
-			if detail == "" {
+			if r.Status == contract.CONFLICT {
+				for _, newer := range r.SupersededBy {
+					fmt.Fprintf(stdout, "CONFLICT %s vs %s", newer, r.Name)
+					if detail != "" {
+						fmt.Fprintf(stdout, " %s", detail)
+					}
+					fmt.Fprintln(stdout)
+				}
+			} else if detail == "" {
 				fmt.Fprintf(stdout, "%s %s\n", r.Status, r.Name)
 			} else {
 				fmt.Fprintf(stdout, "%s %s %s\n", r.Status, r.Name, detail)
@@ -154,12 +152,29 @@ func runContract(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func (opts runOpts) env() contract.Env {
+	return contract.Env{
+		Dir:        opts.dir,
+		PathPrefix: resolvePathList(opts.pathPrefix),
+		Shell:      parseShell(opts.shell),
+		Timeout:    opts.timeout,
+		FreshHome:  opts.freshHome,
+		ResetCmd:   opts.resetCmd,
+		KillStrays: opts.killStrays,
+	}
+}
+
 func parseRunArgs(args []string) (runOpts, error) {
+	return parseExecutionArgs(args, false)
+}
+
+func parseExecutionArgs(args []string, specCheck bool) (runOpts, error) {
 	opts := runOpts{
 		timeout: contract.DefaultTimeout,
 	}
 	var pos []string
 	flagsDone := false
+	executionFlag := ""
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -191,7 +206,13 @@ func parseRunArgs(args []string) (runOpts, error) {
 				}
 				opts.jsonOut = b
 			}
+		case "run":
+			if !specCheck || hasVal {
+				return opts, fmt.Errorf("unknown flag %q", arg)
+			}
+			opts.checkRun = true
 		case "fresh-home", "kill-strays":
+			executionFlag = arg
 			b := true
 			if hasVal {
 				var err error
@@ -206,6 +227,7 @@ func parseRunArgs(args []string) (runOpts, error) {
 				opts.killStrays = b
 			}
 		case "dir", "path", "shell", "timeout", "reset-cmd":
+			executionFlag = arg
 			if !hasVal {
 				if i+1 >= len(args) {
 					return opts, fmt.Errorf("flag --%s requires a value", name)
@@ -237,7 +259,13 @@ func parseRunArgs(args []string) (runOpts, error) {
 		}
 	}
 
+	if specCheck && !opts.checkRun && executionFlag != "" {
+		return opts, fmt.Errorf("flag %q requires --run", executionFlag)
+	}
 	if len(pos) == 0 {
+		if specCheck {
+			return opts, errors.New("missing spec directory")
+		}
 		return opts, errors.New("missing CONTRACT.md path")
 	}
 	if len(pos) > 1 {

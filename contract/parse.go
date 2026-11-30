@@ -32,7 +32,7 @@ func (a Assertion) IsJSON() bool {
 }
 
 var (
-	headingRe = regexp.MustCompile(`^#{2,4}\s+([A-Za-z]+-\d+[A-Za-z0-9_-]*)\s*$`)
+	headingRe = regexp.MustCompile(`^#{2,4}\s+(` + assertionIDPattern + `)\s*$`)
 	exitRe    = regexp.MustCompile(`^exit:\s*(-?\d+)\s*$`)
 )
 
@@ -42,7 +42,12 @@ func Parse(r io.Reader) ([]Assertion, error) {
 	if err != nil {
 		return nil, err
 	}
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	active, _ := splitRetired(string(raw))
+	return parseAssertions(active, nil)
+}
+
+func parseAssertions(src string, onSupersedes func(name, value string)) ([]Assertion, error) {
+	text := strings.ReplaceAll(src, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	lines := strings.Split(text, "\n")
 
@@ -74,6 +79,9 @@ func Parse(r io.Reader) ([]Assertion, error) {
 			}
 			if s != "" && !strings.HasPrefix(s, "<!--") {
 				proseLines = append(proseLines, s)
+				if value, ok := strings.CutPrefix(s, "Supersedes:"); ok && onSupersedes != nil {
+					onSupersedes(name, strings.TrimSpace(value))
+				}
 			}
 			i++
 		}
