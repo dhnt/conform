@@ -407,18 +407,39 @@ func checkRulesText(src string) (string, []Finding) {
 	return strings.Join(out, "\n"), findings
 }
 
+// assertionsMentionPath reports whether an assertion command references the
+// example file rel: it names the file itself, or one of its parent folders
+// below examples/ (a fixture folder passed as an address).
 func assertionsMentionPath(assertions []contract.Assertion, rel string) bool {
 	for _, a := range assertions {
 		for _, cmd := range a.Commands {
-			if commandMentionsPath(cmd, rel) {
+			if commandMentionsPath(cmd, rel, false) {
 				return true
+			}
+			for dir := parentDir(rel); strings.Contains(dir, "/"); dir = parentDir(dir) {
+				if commandMentionsPath(cmd, dir, true) {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-func commandMentionsPath(cmd, rel string) bool {
+// parentDir returns the slash-separated parent of rel, or "" at the top.
+func parentDir(rel string) string {
+	i := strings.LastIndexByte(rel, '/')
+	if i < 0 {
+		return ""
+	}
+	return rel[:i]
+}
+
+// commandMentionsPath reports whether cmd contains rel as a whole path: the
+// match must start and end on a path boundary, so examples/repos/x does not
+// match examples/repos/xy. With folder set, one trailing slash is accepted,
+// but a longer path below the folder names something else and is no match.
+func commandMentionsPath(cmd, rel string, folder bool) bool {
 	start := 0
 	for {
 		idx := strings.Index(cmd[start:], rel)
@@ -428,6 +449,9 @@ func commandMentionsPath(cmd, rel string) bool {
 		pos := start + idx
 		end := pos + len(rel)
 		beforeOK := pos == 0 || !isPathChar(cmd[pos-1]) || (pos >= 2 && cmd[pos-1] == '/' && cmd[pos-2] == '.' && (pos == 2 || !isPathChar(cmd[pos-3])))
+		if folder && end < len(cmd) && cmd[end] == '/' {
+			end++
+		}
 		afterOK := end == len(cmd) || !isPathChar(cmd[end])
 		if beforeOK && afterOK {
 			return true

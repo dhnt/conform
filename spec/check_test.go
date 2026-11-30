@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -159,6 +160,65 @@ func TestRuleExampleUnreferenced(t *testing.T) {
 	}
 	if len(findings) != 1 || findings[0].Rule != "example-unreferenced" || findings[0].Subject != "examples/orphan.yaml" {
 		t.Fatalf("got %+v, want single example-unreferenced examples/orphan.yaml", findings)
+	}
+}
+
+func TestRuleExampleUnreferencedFolder(t *testing.T) {
+	contractMD := strings.Join([]string{
+		"# Contract",
+		"",
+		"### A-01",
+		"Fixture folders are passed as addresses.",
+		"```console",
+		"$ app add examples/repos/skill --dry-run",
+		"$ app add ./examples/repos/slash/",
+		"$ app add examples/repos/prefix-long",
+		"$ app add examples/deep",
+		"$ app show examples/repos/partial/used.md",
+		"ok",
+		"```",
+		"exit: 0",
+		"",
+	}, "\n")
+	featuresYAML := "- id: add\n  status: verified\n  acceptance:\n    - app add examples/repos/skill => ok\n"
+	examples := map[string]string{
+		// Referenced by folder path: no finding.
+		"examples/repos/skill/SKILL.md": "skill\n",
+		// Referenced by folder path with ./ prefix and trailing slash.
+		"examples/repos/slash/README.md": "readme\n",
+		// Referenced through a higher parent folder below examples/.
+		"examples/deep/a/b/file.txt":        "deep\n",
+		"examples/repos/prefix-long/x.json": "{}",
+		// Sibling prefix of a referenced folder: does not count.
+		"examples/repos/prefix/x.json": "{}",
+		// Folder never mentioned: still a finding.
+		"examples/repos/orphan/.mcp.json": "{}",
+		// Naming one file in a folder does not reference its siblings.
+		"examples/repos/partial/used.md":   "used\n",
+		"examples/repos/partial/unused.md": "unused\n",
+	}
+
+	dir := writeSpecDir(t, contractMD, featuresYAML, examples)
+	findings, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"examples/repos/orphan/.mcp.json",
+		"examples/repos/partial/unused.md",
+		"examples/repos/prefix/x.json",
+	}
+	var got []string
+	for _, f := range findings {
+		if f.Rule != "example-unreferenced" {
+			t.Errorf("unexpected finding %+v", f)
+			continue
+		}
+		got = append(got, f.Subject)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("example-unreferenced subjects = %v, want %v (findings %+v)", got, want, findings)
 	}
 }
 
